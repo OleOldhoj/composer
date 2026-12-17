@@ -5,6 +5,7 @@ mod checks;
 mod classmap;
 mod install;
 mod installed;
+mod mail;
 mod php;
 mod project;
 mod report;
@@ -139,7 +140,7 @@ fn run() -> Result<()> {
                     eprintln!("\x1b[32m✓\x1b[0m nothing changed, vendor/ is up to date ({:.0} ms)", t0.elapsed().as_secs_f64() * 1000.0);
                 }
                 if let Some(a) = audit {
-                    a.finish(args.quiet);
+                    a.finish(&project, args.quiet);
                 }
                 return Ok(());
             }
@@ -162,7 +163,7 @@ fn run() -> Result<()> {
                 eprintln!("  total {:.2} s", t0.elapsed().as_secs_f64());
             }
             if let Some(a) = audit {
-                a.finish(args.quiet);
+                a.finish(&project, args.quiet);
             }
         }
         "dump-autoload" | "dumpautoload" => {

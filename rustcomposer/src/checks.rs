@@ -41,8 +41,11 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(project: &Project) -> Settings {
+        Settings::from_json(&project.json)
+    }
+    pub fn from_json(json: &Map<String, Value>) -> Settings {
         let empty = Map::new();
-        let s = project.json.get("extra").and_then(|e| e.get("rustcomposer")).and_then(Value::as_object).unwrap_or(&empty);
+        let s = json.get("extra").and_then(|e| e.get("rustcomposer")).and_then(Value::as_object).unwrap_or(&empty);
         let st = |k: &str| s.get(k).and_then(Value::as_str).map(String::from);
         Settings {
             email: st("email"),

@@ -80,8 +80,13 @@ pub fn start(project: &Project) -> Audit {
 }
 
 impl Audit {
-    pub fn finish(self, quiet: bool) {
+    pub fn finish(self, project: &Project, quiet: bool) {
         let findings = self.handle.join().unwrap_or_default();
+        let settings = Settings::load(project);
+        if settings.email.is_some() {
+            let recs = if settings.report == "every-install" { checks::recommend(project).0 } else { vec![] };
+            crate::mail::maybe_send(project, &settings, &findings, &recs, false, quiet);
+        }
         let serious: Vec<&Finding> = findings.iter().filter(|f| f.severity <= checks::Severity::Medium).collect();
         if serious.is_empty() {
             if !quiet {
@@ -148,6 +153,7 @@ pub fn check(project: &Project, quiet: bool) {
     let path = crate::install::store_root().with_file_name("reports").join(format!("{}.json", project_id(project)));
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let _ = std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap_or_default());
+    crate::mail::maybe_send(project, &settings, &findings, &recs, true, quiet);
 }
 
 pub fn project_id(project: &Project) -> String {
@@ -202,6 +208,7 @@ pub fn setup(project: &Project) -> Result<()> {
     eprintln!("\n\x1b[32m✓\x1b[0m saved to composer.json");
     if !email.is_empty() {
         eprintln!("  The first email to {email} only asks you to confirm. Nothing else is sent before you click.");
+        crate::mail::subscribe(project, &Settings::from_json(&json));
     }
     Ok(())
 }
