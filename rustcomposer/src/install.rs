@@ -74,7 +74,16 @@ pub fn install(project: &Project, previous: &HashMap<String, String>, opts: &Opt
     let total = project.packages.len();
     let done = std::sync::atomic::AtomicUsize::new(0);
 
-    project.packages.par_iter().try_for_each(|p| -> Result<()> {
+    // Slowest jobs first, so no worker sits idle at the end waiting for one
+    // big package (longest-processing-time-first scheduling).
+    let history = load_history();
+    let mut order: Vec<&Package> = project.packages.iter().collect();
+    order.sort_by(|a, b| expected_cost(b, &history).total_cmp(&expected_cost(a, &history)));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+    // downloads wait on the network, so use more workers than cores
+    let workers = std::env::var("RUSTCOMPOSER_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(32usize).max(1);
+    let job = |p: &Package| -> Result<()> {
         let start = Instant::now();
         let target = project.vendor.join(&p.name);
         let mut t = Timing {
@@ -128,13 +137,79 @@ pub fn install(project: &Project, previous: &HashMap<String, String>, opts: &Opt
         }
         timings.lock().unwrap().push(t);
         Ok(())
-    })?;
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            // TLS handshakes and nested parallel clones need more than the 2 MB default
+            let builder = std::thread::Builder::new().stack_size(8 << 20);
+            builder.spawn_scoped(scope, || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(p) = order.get(i) else { break };
+                if failed.lock().unwrap().is_some() {
+                    break;
+                }
+                if let Err(e) = job(p) {
+                    failed.lock().unwrap().get_or_insert(e);
+                    break;
+                }
+            })
+            .expect("spawn install worker");
+        }
+    });
+    if let Some(e) = failed.into_inner().unwrap() {
+        return Err(e);
+    }
     if !opts.quiet && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         eprint!("\r\x1b[2K");
     }
     let mut out = timings.into_inner().unwrap();
     out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+    save_history(history, &out);
     Ok(out)
+}
+
+/// Remembered cost per package from earlier installs (any project on this machine).
+type History = HashMap<String, (f64, f64)>; // name -> (download ms, clone ms)
+
+fn history_path() -> PathBuf {
+    store_root().with_file_name("timings.json")
+}
+
+fn load_history() -> History {
+    fs::read(history_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_history(mut h: History, timings: &[Timing]) {
+    for t in timings {
+        let ms = t.done_ms - t.start_ms;
+        let e = h.entry(t.name.clone()).or_insert((0.0, 0.0));
+        match t.how.as_str() {
+            "download" => e.0 = ms,
+            "store" => e.1 = ms,
+            _ => {}
+        }
+    }
+    if let Ok(b) = serde_json::to_vec(&h) {
+        let _ = fs::create_dir_all(history_path().parent().unwrap());
+        let _ = fs::write(history_path(), b);
+    }
+}
+
+/// Packages known to be large, for the very first install with no history.
+const HEAVY: &[&str] = &["laravel/framework", "symfony/symfony", "aws/aws-sdk-php", "phpunit/phpunit", "google/apiclient-services",
+    "doctrine/orm", "magento/", "drupal/core", "phpstan/phpstan", "tecnickcom/tcpdf", "mpdf/mpdf", "phpoffice/phpspreadsheet"];
+
+fn expected_cost(p: &Package, h: &History) -> f64 {
+    let in_store = store_dir(p).is_dir();
+    let (dl, clone) = h.get(&p.name).copied().unwrap_or((0.0, 0.0));
+    let guess = if HEAVY.iter().any(|x| p.name.starts_with(x)) { 5000.0 } else { 100.0 };
+    match (in_store, dl, clone) {
+        // downloads cost far more than clones, so they always go first
+        (false, d, _) if d > 0.0 => 1_000_000.0 + d,
+        (false, _, _) => 1_000_000.0 + guess,
+        (true, _, c) if c > 0.0 => c,
+        (true, _, _) => guess / 100.0,
+    }
 }
 
 fn progress_line(n: usize, total: usize, t: &Timing) {
@@ -261,12 +336,29 @@ fn untar(body: &[u8], dest: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(PartialEq, Clone, Copy)]
+pub enum LinkMode {
+    /// copy-on-write clone (default): vendor/ files are independent copies
+    Clone,
+    /// hard link: fastest, but editing a vendor file in place edits the store
+    Hardlink,
+}
+
+pub fn link_mode() -> LinkMode {
+    static MODE: std::sync::OnceLock<LinkMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("RUSTCOMPOSER_LINK_MODE").as_deref() {
+        Ok("hardlink") => LinkMode::Hardlink,
+        _ => LinkMode::Clone,
+    })
+}
+
 /// Copy a directory tree using copy-on-write clones where the filesystem
 /// supports them (XFS, Btrfs, APFS), plain copies elsewhere.
 pub fn clone_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
+    let entries: Vec<fs::DirEntry> = fs::read_dir(from)?.collect::<std::io::Result<_>>()?;
+    // big packages (laravel/framework has 2000+ files) clone on all cores
+    entries.par_iter().try_for_each(|entry| -> Result<()> {
         let ft = entry.file_type()?;
         let dst = to.join(entry.file_name());
         if ft.is_dir() {
@@ -274,11 +366,20 @@ pub fn clone_tree(from: &Path, to: &Path) -> Result<()> {
         } else if ft.is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(entry.path())?, &dst)?;
         } else {
-            reflink_copy::reflink_or_copy(entry.path(), &dst)?;
-            fs::set_permissions(&dst, entry.metadata()?.permissions())?;
+            if link_mode() == LinkMode::Hardlink {
+                // one syscall per file; vendor/ files then share their inode with the store
+                fs::hard_link(entry.path(), &dst)?;
+            } else {
+                reflink_copy::reflink_or_copy(entry.path(), &dst)?;
+                use std::os::unix::fs::PermissionsExt;
+                let mode = entry.metadata()?.permissions().mode();
+                if mode & 0o777 != 0o644 {
+                    fs::set_permissions(&dst, fs::Permissions::from_mode(mode))?;
+                }
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn link_path_package(project: &Project, p: &Package, target: &Path) -> Result<()> {
