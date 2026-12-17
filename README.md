@@ -1,3 +1,5 @@
+> **This is the `rustcomposer` branch of a fork.** It adds [RustComposer](rustcomposer/), a Composer-compatible `install` written in Rust, with security checks, a visual report and opt-in e-mail alerts. Unofficial, not affiliated with Composer. Everything below this box is the original Composer README.
+
 <p align="center">
     <a href="https://getcomposer.org">
         <img src="https://getcomposer.org/img/logo-composer-transparent.png" alt="Composer">
