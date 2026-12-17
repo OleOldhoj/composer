@@ -7,6 +7,7 @@ mod install;
 mod installed;
 mod php;
 mod project;
+mod report;
 mod stamp;
 mod version;
 
@@ -24,6 +25,8 @@ Usage:
   rustcomposer recommend [--write]        a faster, safer composer.json (--write saves
                                           it as composer.recommended.json)
   rustcomposer setup                      choose email, website and checks
+  rustcomposer report                     visual HTML report: install timeline,
+                                          dependency graph, vendor size map, findings
 
 Options:
   --no-dev                     skip require-dev packages
@@ -140,6 +143,7 @@ fn run() -> Result<()> {
                 }
                 return Ok(());
             }
+            report::save_install(&project, &timings, t0.elapsed().as_secs_f64() * 1000.0);
             installed::write(&project, &pkgs, args.dev)?;
             let bins = installed::write_bins(&project, &pkgs)?;
             let t_auto = Instant::now();
@@ -187,6 +191,7 @@ fn run() -> Result<()> {
             }
         }
         "setup" => audit::setup(&project)?,
+        "report" => report::write(&project, args.quiet)?,
         other => bail!("command \"{other}\" is not supported yet (use composer for it)"),
     }
     Ok(())

@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustComposer report</title>
+<style>
+:root {
+  --paper: #eef1f2; --card: #fff; --ink: #18212b; --muted: #5b6672; --line: #d5dbe0;
+  --patina: #1d6b57; --oxide: #9e3a24; --amber: #b45309; --sea: #0e7490; --sky: #2563eb;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #11161c; --card: #19212a; --ink: #e6ebef; --muted: #96a3af; --line: #2c3743; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header, main, footer { max-width: 1100px; margin: 0 auto; padding: 0 20px; }
+header { display: flex; gap: 24px; align-items: center; justify-content: space-between; padding-top: 32px; flex-wrap: wrap; }
+h1 { font-size: 26px; margin: 0; letter-spacing: -0.01em; }
+h1 small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
+h2 { font-size: 19px; margin: 0 0 4px; }
+.lede { color: var(--muted); margin: 0 0 14px; }
+nav { display: flex; gap: 6px; flex-wrap: wrap; margin: 20px auto 0; max-width: 1100px; padding: 0 20px; }
+nav a { color: var(--ink); text-decoration: none; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; background: var(--card); }
+nav a:hover, nav a:focus-visible { border-color: var(--patina); color: var(--patina); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; margin: 18px 0; }
+.grade { display: flex; align-items: center; gap: 14px; }
+.grade b { font-size: 44px; line-height: 1; width: 72px; height: 72px; border-radius: 18px; display: grid; place-items: center; color: #fff; }
+.g-A { background: var(--patina); } .g-B { background: #3f7d4e; } .g-C { background: var(--amber); } .g-D { background: #c2410c; } .g-F { background: var(--oxide); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 6px; }
+.stat { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.stat span { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.stat strong { font-size: 22px; }
+.scroll { overflow-x: auto; }
+svg text { fill: var(--ink); font: 11px system-ui, sans-serif; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+#graph { width: 100%; height: 560px; display: block; border-radius: 10px; background: var(--paper); cursor: pointer; }
+#why { min-height: 1.6em; margin: 10px 0 0; font-size: 14px; }
+#why code { background: var(--paper); padding: 2px 6px; border-radius: 6px; }
+#treemap { position: relative; width: 100%; height: 420px; border-radius: 10px; overflow: hidden; }
+#treemap div { position: absolute; border: 1px solid var(--card); padding: 4px 6px; overflow: hidden; color: #fff; font-size: 12px; line-height: 1.25; }
+#treemap div small { display: block; opacity: .85; }
+.finding { border-left: 4px solid var(--muted); padding: 10px 14px; margin: 10px 0; background: var(--paper); border-radius: 0 10px 10px 0; }
+.finding h3 { margin: 0; font-size: 15px; }
+.finding p { margin: 4px 0 0; }
+.finding .loc { color: var(--muted); font-size: 13px; word-break: break-all; }
+.finding .fix { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.sev { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .05em; padding: 1px 7px; border-radius: 999px; color: #fff; margin-right: 8px; vertical-align: 1px; }
+.s-critical { border-color: var(--oxide); } .s-critical .sev { background: var(--oxide); }
+.s-high { border-color: #c2410c; } .s-high .sev { background: #c2410c; }
+.s-medium { border-color: var(--amber); } .s-medium .sev { background: var(--amber); }
+.s-low { border-color: var(--sea); } .s-low .sev { background: var(--sea); }
+.s-info .sev { background: var(--muted); }
+pre { background: var(--paper); padding: 14px; border-radius: 10px; overflow-x: auto; font-size: 13px; }
+pre .add { color: var(--patina); } pre .del { color: var(--oxide); }
+.empty { color: var(--muted); font-style: italic; }
+details summary { cursor: pointer; color: var(--patina); margin-top: 6px; }
+footer { color: var(--muted); font-size: 13px; padding: 10px 20px 40px; }
+footer a { color: var(--patina); }
+</style>
+</head>
+<body>
+<header>
+  <h1>RustComposer report<small id="subtitle"></small></h1>
+  <div class="grade" id="grade"></div>
+</header>
+<nav aria-label="Sections">
+  <a href="#summary">Summary</a><a href="#timeline">Install timeline</a><a href="#deps">Dependency graph</a>
+  <a href="#size">Size map</a><a href="#findings">Findings</a><a href="#recommend">Recommended composer.json</a>
+</nav>
+<main>
+  <section id="summary" aria-labelledby="h-summary">
+    <h2 id="h-summary">Summary</h2>
+    <div class="stats" id="stats"></div>
+  </section>
+
+  <section id="timeline" aria-labelledby="h-timeline">
+    <h2 id="h-timeline">Install timeline</h2>
+    <p class="lede">Every package of the last install, in the order the workers started them. Slowest jobs go first, so all workers stay busy until the end.</p>
+    <div class="scroll" id="timeline-chart"></div>
+    <p class="legend"><span><i style="background:var(--sky)"></i>download</span><span><i style="background:var(--amber)"></i>unpack into store</span><span><i style="background:var(--patina)"></i>clone into vendor/</span><span><i style="background:var(--line)"></i>unchanged</span></p>
+  </section>
+
+  <section id="deps" aria-labelledby="h-deps">
+    <h2 id="h-deps">Dependency graph</h2>
+    <p class="lede">Each circle is a package, sized by its disk use. Click one to see why it is installed.</p>
+    <svg id="graph" role="img" aria-label="Dependency graph"></svg>
+    <p id="why" aria-live="polite"></p>
+    <p class="legend"><span><i style="background:var(--oxide)"></i>your project</span><span><i style="background:var(--patina)"></i>package</span><span><i style="background:var(--sea)"></i>dev only</span></p>
+  </section>
+
+  <section id="size" aria-labelledby="h-size">
+    <h2 id="h-size">What takes space in vendor/</h2>
+    <p class="lede">Area is disk size. Big blocks are where <code>--no-dev</code> and pruning tests and docs save the most.</p>
+    <div id="treemap"></div>
+  </section>
+
+  <section id="findings" aria-labelledby="h-findings">
+    <h2 id="h-findings">Findings</h2>
+    <p class="lede">Security advisories, the live website, secrets in code and PHPStan. Most serious first.</p>
+    <div id="finding-list"></div>
+  </section>
+
+  <section id="recommend" aria-labelledby="h-rec">
+    <h2 id="h-rec">Recommended composer.json</h2>
+    <p class="lede">Nothing is changed for you. Run <code>rustcomposer recommend --write</code> to save it next to your composer.json.</p>
+    <div id="rec-list"></div>
+    <details><summary>Show the diff</summary><pre id="diff"></pre></details>
+  </section>
+</main>
+<footer>Generated by <a href="https://github.com/OleOldhoj/composer/tree/rustcomposer/rustcomposer">RustComposer</a> <span id="ver"></span>, a Composer-compatible installer written in Rust.</footer>
+
+<script type="application/json" id="data">/*REPORT_DATA*/null</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent) || {};
+const SVG = "http://www.w3.org/2000/svg";
+const el = (tag, attrs = {}, text) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const sv = (tag, attrs = {}) => {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+};
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmtBytes = b => b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(0) + " KB";
+const fmtMs = ms => ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms";
+
+// header + summary
+document.getElementById("subtitle").textContent = (D.project || "") + " · " + new Date((D.generated || 0) * 1000).toLocaleString();
+document.getElementById("ver").textContent = D.version ? "v" + D.version : "";
+const check = D.check || {};
+if (check.grade) {
+  const g = document.getElementById("grade");
+  g.append(el("b", { class: "g-" + check.grade, "aria-label": "Grade " + check.grade }, check.grade), el("span", {}, check.score + " / 100"));
+}
+const findings = check.findings || [];
+const timings = (D.install && D.install.timings) || [];
+const nodes = (D.graph && D.graph.nodes) || [];
+const totalSize = nodes.reduce((s, n) => s + (n.size || 0), 0);
+const stats = [
+  ["Packages", nodes.length - 1],
+  ["vendor/ size", fmtBytes(totalSize)],
+  ["Last install", D.install ? fmtMs(D.install.total_ms) : "n/a"],
+  ["Downloaded", timings.filter(t => t.how === "download").length],
+  ["From store", timings.filter(t => t.how === "store").length],
+  ["Findings", findings.filter(f => f.severity !== "info").length],
+];
+for (const [k, v] of stats) {
+  const s = el("div", { class: "stat" });
+  s.append(el("span", {}, k), el("strong", {}, String(v)));
+  document.getElementById("stats").append(s);
+}
+
+// install timeline (waterfall)
+(function timeline() {
+  const box = document.getElementById("timeline-chart");
+  if (!timings.length) { box.append(el("p", { class: "empty" }, "Run rustcomposer install first.")); return; }
+  const rows = [...timings].sort((a, b) => a.start_ms - b.start_ms);
+  const end = Math.max(...rows.map(t => t.done_ms), 1);
+  const rowH = 14, labelW = 230, width = 1000, chartW = width - labelW - 10;
+  const h = rows.length * rowH + 28;
+  const svg = sv("svg", { viewBox: `0 0 ${width} ${h}`, width: "100%", role: "img", "aria-label": "Install timeline" });
+  const x = ms => labelW + (ms / end) * chartW;
+  for (let i = 0; i <= 4; i++) {
+    const ms = (end / 4) * i;
+    svg.append(sv("line", { x1: x(ms), x2: x(ms), y1: 0, y2: h - 18, stroke: css("--line") }));
+    const t = sv("text", { x: x(ms), y: h - 4, "text-anchor": i === 4 ? "end" : "middle" });
+    t.textContent = fmtMs(ms);
+    svg.append(t);
+  }
+  rows.forEach((t, i) => {
+    const y = i * rowH;
+    const label = sv("text", { x: labelW - 6, y: y + 10, "text-anchor": "end" });
+    label.textContent = t.name;
+    svg.append(label);
+    const seg = (a, b, color) => {
+      if (b <= a) return;
+      const r = sv("rect", { x: x(a), y: y + 2, width: Math.max(1.5, x(b) - x(a)), height: rowH - 4, rx: 2, fill: color });
+      const tip = sv("title");
+      tip.textContent = `${t.name} ${t.version}: ${t.how}, ${fmtMs(t.done_ms - t.start_ms)}`;
+      r.append(tip);
+      svg.append(r);
+    };
+    if (t.how === "download") {
+      seg(t.start_ms, t.fetched_ms, css("--sky"));
+      seg(t.fetched_ms, t.unpacked_ms, css("--amber"));
+      seg(t.unpacked_ms, t.done_ms, css("--patina"));
+    } else if (t.how === "store") {
+      seg(t.start_ms, t.done_ms, css("--patina"));
+    } else {
+      seg(t.start_ms, Math.max(t.done_ms, t.start_ms + end / 400), css("--line"));
+    }
+  });
+  box.append(svg);
+})();
+
+// dependency graph: small force simulation, run once, then drawn
+(function graph() {
+  const svg = document.getElementById("graph");
+  const links = (D.graph && D.graph.links) || [];
+  if (nodes.length < 2) return;
+  const W = 1000, H = 560;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const byId = new Map(nodes.map((n, i) => [n.id, i]));
+  const maxSize = Math.max(...nodes.map(n => n.size || 1));
+  const P = nodes.map((n, i) => ({
+    x: W / 2 + Math.cos(i * 2.4) * (40 + i * 2.2), y: H / 2 + Math.sin(i * 2.4) * (40 + i * 2.2), vx: 0, vy: 0,
+    r: n.root ? 12 : 4 + 14 * Math.sqrt((n.size || 1) / maxSize),
+  }));
+  const E = links.map(l => [byId.get(l.source), byId.get(l.target)]).filter(([a, b]) => a !== undefined && b !== undefined);
+  for (let step = 0; step < 320; step++) {
+    const alpha = 1 - step / 320;
+    for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+      let dx = P[j].x - P[i].x, dy = P[j].y - P[i].y, d2 = dx * dx + dy * dy + 0.01;
+      const f = 900 / d2 * alpha, d = Math.sqrt(d2);
+      dx /= d; dy /= d;
+      P[i].vx -= dx * f; P[i].vy -= dy * f; P[j].vx += dx * f; P[j].vy += dy * f;
+    }
+    for (const [a, b] of E) {
+      const dx = P[b].x - P[a].x, dy = P[b].y - P[a].y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - 60) * 0.02 * alpha;
+      P[a].vx += dx / d * f; P[a].vy += dy / d * f; P[b].vx -= dx / d * f; P[b].vy -= dy / d * f;
+    }
+    for (const p of P) {
+      p.vx += (W / 2 - p.x) * 0.004 * alpha; p.vy += (H / 2 - p.y) * 0.006 * alpha;
+      p.x += p.vx * 0.5; p.y += p.vy * 0.5; p.vx *= 0.6; p.vy *= 0.6;
+      p.x = Math.max(p.r + 4, Math.min(W - p.r - 4, p.x)); p.y = Math.max(p.r + 4, Math.min(H - p.r - 4, p.y));
+    }
+  }
+  const lineEls = E.map(([a, b]) => {
+    const l = sv("line", { x1: P[a].x, y1: P[a].y, x2: P[b].x, y2: P[b].y, stroke: css("--line"), "stroke-width": 1 });
+    svg.append(l);
+    return l;
+  });
+  const circles = nodes.map((n, i) => {
+    const c = sv("circle", { cx: P[i].x, cy: P[i].y, r: P[i].r, fill: n.root ? css("--oxide") : n.dev ? css("--sea") : css("--patina"), tabindex: 0, role: "button", "aria-label": n.id });
+    const tip = sv("title");
+    tip.textContent = `${n.id} ${n.version || ""} ${n.size ? "· " + fmtBytes(n.size) : ""}`;
+    c.append(tip);
+    svg.append(c);
+    if (n.root || P[i].r > 10) {
+      const t = sv("text", { x: P[i].x + P[i].r + 3, y: P[i].y + 4 });
+      t.textContent = n.id;
+      svg.append(t);
+    }
+    return c;
+  });
+  // why is X installed: shortest require path from the project
+  const out = new Map();
+  E.forEach(([a, b], k) => { if (!out.has(a)) out.set(a, []); out.get(a).push([b, k]); });
+  const why = target => {
+    const prev = new Map([[0, null]]), queue = [0];
+    while (queue.length) {
+      const cur = queue.shift();
+      if (cur === target) break;
+      for (const [nxt, k] of out.get(cur) || []) if (!prev.has(nxt)) { prev.set(nxt, [cur, k]); queue.push(nxt); }
+    }
+    if (!prev.has(target)) return null;
+    const path = [], edges = [];
+    for (let c = target; c !== null; ) { path.unshift(nodes[c].id); const p = prev.get(c); if (!p) break; edges.push(p[1]); c = p[0]; }
+    return { path, edges };
+  };
+  const show = i => {
+    lineEls.forEach(l => { l.setAttribute("stroke", css("--line")); l.setAttribute("stroke-width", 1); });
+    circles.forEach(c => c.setAttribute("stroke", "none"));
+    circles[i].setAttribute("stroke", css("--ink")); circles[i].setAttribute("stroke-width", 2);
+    const box = document.getElementById("why");
+    box.textContent = "";
+    const r = why(i);
+    if (!r) { box.textContent = nodes[i].id + " is not reachable from your project's requirements."; return; }
+    r.edges.forEach(k => { lineEls[k].setAttribute("stroke", css("--oxide")); lineEls[k].setAttribute("stroke-width", 2.5); });
+    box.append(el("strong", {}, nodes[i].id + " "), document.createTextNode(i === 0 ? "is your project." : "is installed because: "));
+    if (i !== 0) r.path.forEach((p, k) => { if (k) box.append(document.createTextNode(" → ")); box.append(el("code", {}, p)); });
+  };
+  circles.forEach((c, i) => {
+    c.addEventListener("click", () => show(i));
+    c.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(i); } });
+  });
+})();
+
+// treemap of vendor/ (squarified)
+(function treemap() {
+  const box = document.getElementById("treemap");
+  const items = nodes.filter(n => !n.root && n.size > 0).sort((a, b) => b.size - a.size);
+  if (!items.length) return;
+  const W = box.clientWidth || 1000, H = box.clientHeight || 420;
+  const total = items.reduce((s, n) => s + n.size, 0);
+  const area = items.map(n => ({ n, a: n.size / total * W * H }));
+  const palette = ["#1d6b57", "#2563eb", "#9e3a24", "#b45309", "#0e7490", "#6d28d9", "#3f7d4e", "#be185d", "#4b5563"];
+  const orgColor = new Map();
+  const color = n => {
+    const org = n.id.split("/")[0];
+    if (!orgColor.has(org)) orgColor.set(org, palette[orgColor.size % palette.length]);
+    return orgColor.get(org);
+  };
+  let rect = { x: 0, y: 0, w: W, h: H };
+  const worst = (row, side) => {
+    const s = row.reduce((t, r) => t + r.a, 0);
+    const max = Math.max(...row.map(r => r.a)), min = Math.min(...row.map(r => r.a));
+    return Math.max(side * side * max / (s * s), (s * s) / (side * side * min));
+  };
+  const place = row => {
+    const s = row.reduce((t, r) => t + r.a, 0);
+    const horizontal = rect.w >= rect.h;
+    const thick = s / (horizontal ? rect.h : rect.w);
+    let off = 0;
+    for (const r of row) {
+      const len = r.a / thick;
+      const d = el("div");
+      const [x, y, w, h] = horizontal ? [rect.x, rect.y + off, thick, len] : [rect.x + off, rect.y, len, thick];
+      Object.assign(d.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px", background: color(r.n) });
+      d.title = `${r.n.id} ${r.n.version} · ${fmtBytes(r.n.size)}`;
+      if (w > 60 && h > 26) { d.append(document.createTextNode(r.n.id)); d.append(el("small", {}, fmtBytes(r.n.size))); }
+      box.append(d);
+      off += len;
+    }
+    if (horizontal) { rect.x += thick; rect.w -= thick; } else { rect.y += thick; rect.h -= thick; }
+  };
+  let row = [];
+  for (const item of area) {
+    const side = Math.min(rect.w, rect.h);
+    if (!row.length || worst([...row, item], side) <= worst(row, side)) row.push(item);
+    else { place(row); row = [item]; }
+  }
+  if (row.length) place(row);
+})();
+
+// findings
+(function findingList() {
+  const box = document.getElementById("finding-list");
+  if (!findings.length) { box.append(el("p", { class: "empty" }, "Nothing found. Run rustcomposer check for a fresh scan.")); return; }
+  for (const f of findings) {
+    const card = el("article", { class: "finding s-" + f.severity });
+    const h = el("h3");
+    h.append(el("span", { class: "sev" }, f.severity.toUpperCase()), document.createTextNode(f.title));
+    card.append(h);
+    if (f.location) card.append(el("p", { class: "loc" }, f.location));
+    if (f.detail) card.append(el("p", {}, f.detail));
+    if (f.fix) card.append(el("p", { class: "fix" }, "Fix: " + f.fix));
+    box.append(card);
+  }
+})();
+
+// recommendations + diff
+(function recommendations() {
+  const recs = check.recommendations || [];
+  const box = document.getElementById("rec-list");
+  if (!recs.length) box.append(el("p", { class: "empty" }, "composer.json already looks good."));
+  for (const r of recs) {
+    const d = el("div", { class: "finding s-low" });
+    d.append(el("h3", {}, r.title), el("p", {}, r.why));
+    box.append(d);
+  }
+  const pre = document.getElementById("diff");
+  for (const line of (D.diff || "").split("\n")) {
+    const cls = line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : "";
+    pre.append(el("span", cls ? { class: cls } : {}, line + "\n"));
+  }
+})();
+</script>
+</body>
+</html>
