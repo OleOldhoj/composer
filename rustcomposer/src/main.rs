@@ -1,5 +1,7 @@
 //! RustComposer: a fast, Composer-compatible `install` and `dump-autoload`.
+mod audit;
 mod autoload;
+mod checks;
 mod classmap;
 mod install;
 mod installed;
@@ -18,6 +20,10 @@ const HELP: &str = "RustComposer: fast, Composer-compatible installs
 Usage:
   rustcomposer install        [options]   install vendor/ from composer.lock
   rustcomposer dump-autoload  [options]   regenerate the autoloader
+  rustcomposer check                      security, website, secrets and PHPStan checks
+  rustcomposer recommend [--write]        a faster, safer composer.json (--write saves
+                                          it as composer.recommended.json)
+  rustcomposer setup                      choose email, website and checks
 
 Options:
   --no-dev                     skip require-dev packages
@@ -27,6 +33,7 @@ Options:
   --link-mode <clone|hardlink> how vendor/ gets files from the store (default: clone;
                                hardlink is faster, but in-place edits reach the store)
   -d, --working-dir <dir>      project directory (default: current)
+  --no-audit                   skip the security check after install
   -q, --quiet                  no progress output
   -V, --version                print version
 ";
@@ -38,6 +45,8 @@ struct Args {
     authoritative: bool,
     offline: bool,
     quiet: bool,
+    audit: bool,
+    write: bool,
     dir: PathBuf,
 }
 
@@ -49,6 +58,8 @@ fn parse_args() -> Result<Args> {
         authoritative: false,
         offline: false,
         quiet: false,
+        audit: true,
+        write: false,
         dir: PathBuf::from("."),
     };
     let mut it = std::env::args().skip(1);
@@ -59,6 +70,8 @@ fn parse_args() -> Result<Args> {
             "-o" | "--optimize" | "--optimize-autoloader" => a.optimize = true,
             "-a" | "--classmap-authoritative" => a.authoritative = true,
             "--offline" => a.offline = true,
+            "--no-audit" => a.audit = false,
+            "--write" => a.write = true,
             "-q" | "--quiet" | "--no-progress" => a.quiet = true,
             "-n" | "--no-interaction" | "--no-scripts" | "--prefer-dist" => {}
             "-d" | "--working-dir" => a.dir = PathBuf::from(it.next().unwrap_or_default()),
@@ -113,12 +126,17 @@ fn run() -> Result<()> {
             if !args.quiet {
                 eprintln!("Installing {} packages from composer.lock", pkgs.len());
             }
+            // security advisories and the website check run while we install
+            let audit = (args.audit && !args.offline).then(|| audit::start(&project));
             let timings = install::install(&project, &previous, &install::Options { offline: args.offline, quiet: args.quiet })?;
             let unchanged = timings.iter().all(|t| t.how == "skip" || t.how == "meta");
             let stamp = stamp::compute(&project, &[args.dev, optimize, authoritative]);
             if unchanged && stamp::matches(&project, &stamp) {
                 if !args.quiet {
                     eprintln!("\x1b[32m✓\x1b[0m nothing changed, vendor/ is up to date ({:.0} ms)", t0.elapsed().as_secs_f64() * 1000.0);
+                }
+                if let Some(a) = audit {
+                    a.finish(args.quiet);
                 }
                 return Ok(());
             }
@@ -139,6 +157,9 @@ fn run() -> Result<()> {
                 );
                 eprintln!("  total {:.2} s", t0.elapsed().as_secs_f64());
             }
+            if let Some(a) = audit {
+                a.finish(args.quiet);
+            }
         }
         "dump-autoload" | "dumpautoload" => {
             let classes = autoload::dump(&project, &pkgs, &autoload::Options { dev: args.dev, optimize, authoritative, quiet: args.quiet })?;
@@ -147,6 +168,25 @@ fn run() -> Result<()> {
             }
         }
         "" => print!("{HELP}"),
+        "check" => audit::check(&project, args.quiet),
+        "recommend" => {
+            let (recs, json) = checks::recommend(&project);
+            if recs.is_empty() {
+                eprintln!("\x1b[32m✓\x1b[0m composer.json already looks good");
+                return Ok(());
+            }
+            for r in &recs {
+                eprintln!("\x1b[1m• {}\x1b[0m\n  {}", r.title, r.why);
+            }
+            let old = std::fs::read_to_string(project.base.join("composer.json"))?;
+            let new = checks::to_composer_json(&json);
+            println!("\n{}", checks::diff(&old, &new));
+            if args.write {
+                std::fs::write(project.base.join("composer.recommended.json"), new)?;
+                eprintln!("saved composer.recommended.json (your composer.json is unchanged)");
+            }
+        }
+        "setup" => audit::setup(&project)?,
         other => bail!("command \"{other}\" is not supported yet (use composer for it)"),
     }
     Ok(())

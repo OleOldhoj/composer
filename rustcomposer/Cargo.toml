@@ -19,6 +19,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha1 = "0.11.0"
 sha2 = "0.11.3"
+similar = "3.3.0"
 tar = "0.4.47"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
