@@ -5,6 +5,7 @@ mod install;
 mod installed;
 mod php;
 mod project;
+mod stamp;
 mod version;
 
 use anyhow::{bail, Result};
@@ -23,6 +24,8 @@ Options:
   -o, --optimize-autoloader    build a full class map
   -a, --classmap-authoritative only load classes from the class map
   --offline                    never use the network (packages must be in the store)
+  --link-mode <clone|hardlink> how vendor/ gets files from the store (default: clone;
+                               hardlink is faster, but in-place edits reach the store)
   -d, --working-dir <dir>      project directory (default: current)
   -q, --quiet                  no progress output
   -V, --version                print version
@@ -59,6 +62,8 @@ fn parse_args() -> Result<Args> {
             "-q" | "--quiet" | "--no-progress" => a.quiet = true,
             "-n" | "--no-interaction" | "--no-scripts" | "--prefer-dist" => {}
             "-d" | "--working-dir" => a.dir = PathBuf::from(it.next().unwrap_or_default()),
+            "--link-mode" => set_link_mode(&it.next().unwrap_or_default())?,
+            s if s.starts_with("--link-mode=") => set_link_mode(&s[12..])?,
             "-V" | "--version" => {
                 println!("RustComposer {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -75,7 +80,18 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+fn set_link_mode(mode: &str) -> Result<()> {
+    if !["clone", "hardlink"].contains(&mode) {
+        bail!("--link-mode must be clone or hardlink");
+    }
+    // read once by install::link_mode(), before any worker starts
+    unsafe { std::env::set_var("RUSTCOMPOSER_LINK_MODE", mode) };
+    Ok(())
+}
+
 fn main() {
+    // rayon workers clone deep directory trees recursively: give them room
+    let _ = rayon::ThreadPoolBuilder::new().stack_size(8 << 20).build_global();
     if let Err(e) = run() {
         eprintln!("\x1b[31merror:\x1b[0m {e:#}");
         std::process::exit(1);
@@ -98,10 +114,19 @@ fn run() -> Result<()> {
                 eprintln!("Installing {} packages from composer.lock", pkgs.len());
             }
             let timings = install::install(&project, &previous, &install::Options { offline: args.offline, quiet: args.quiet })?;
+            let unchanged = timings.iter().all(|t| t.how == "skip" || t.how == "meta");
+            let stamp = stamp::compute(&project, &[args.dev, optimize, authoritative]);
+            if unchanged && stamp::matches(&project, &stamp) {
+                if !args.quiet {
+                    eprintln!("\x1b[32m✓\x1b[0m nothing changed, vendor/ is up to date ({:.0} ms)", t0.elapsed().as_secs_f64() * 1000.0);
+                }
+                return Ok(());
+            }
             installed::write(&project, &pkgs, args.dev)?;
             let bins = installed::write_bins(&project, &pkgs)?;
             let t_auto = Instant::now();
             let classes = autoload::dump(&project, &pkgs, &autoload::Options { dev: args.dev, optimize, authoritative, quiet: args.quiet })?;
+            stamp::save(&project, &stamp::compute(&project, &[args.dev, optimize, authoritative]));
             if !args.quiet {
                 let count = |h: &str| timings.iter().filter(|t| t.how == h).count();
                 eprintln!(
