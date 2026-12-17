@@ -218,7 +218,66 @@ fn exclude_pattern(project: &Project, install: &str, path: &str) -> Option<Strin
     Some(format!("{}/{}($|/)", regex::escape(&resolved.to_string_lossy()), p))
 }
 
+/// Classes found per file, kept between runs. Files cloned from the store
+/// never change, so they are keyed by package version + path + size and hit
+/// even in a fresh vendor/; other files are keyed by path + mtime + size.
+#[derive(Default)]
+struct ClassCache {
+    entries: HashMap<String, Vec<String>>,
+    fresh: Vec<(String, Vec<String>)>,
+    /// ("/abs/vendor/name/", "name@version@ref")
+    packages: Vec<(String, String)>,
+}
+
+impl ClassCache {
+    fn path() -> std::path::PathBuf {
+        crate::install::store_root().with_file_name("classes.json")
+    }
+    fn load(project: &Project, pkgs: &[&Package]) -> ClassCache {
+        let entries = fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let packages = pkgs
+            .iter()
+            .filter(|p| !project.vendor.join(&p.name).symlink_metadata().is_ok_and(|m| m.is_symlink()))
+            .map(|p| (format!("{}/{}/", project.vendor_str(), p.name), format!("{}@{}", p.name, p.install_key())))
+            .collect();
+        ClassCache { entries, fresh: vec![], packages }
+    }
+    /// File inside a package that was unpacked from an archive (not a
+    /// symlinked path repository), so its path is already the real path.
+    fn is_plain(&self, file: &str) -> bool {
+        self.packages.iter().any(|(prefix, _)| file.starts_with(prefix.as_str()))
+    }
+
+    fn key(&self, file: &str) -> Option<String> {
+        let meta = fs::metadata(file).ok()?;
+        for (prefix, key) in &self.packages {
+            if let Some(rel) = file.strip_prefix(prefix.as_str()) {
+                // shortcut: a vendor file patched in place with the same size keeps its old entry
+                return Some(format!("{key}:{rel}:{}", meta.len()));
+            }
+        }
+        let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        Some(format!("{file}:{mtime}:{}", meta.len()))
+    }
+    fn save(mut self) {
+        if self.fresh.is_empty() {
+            return;
+        }
+        // shortcut: the cache only grows; delete classes.json to reset it
+        self.entries.extend(self.fresh.drain(..));
+        let path = Self::path();
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        if let Ok(b) = serde_json::to_vec(&self.entries) {
+            let _ = fs::create_dir_all(path.parent().unwrap());
+            if fs::write(&tmp, b).is_ok() {
+                let _ = fs::rename(&tmp, &path);
+            }
+        }
+    }
+}
+
 struct ClassMap {
+    cache: ClassCache,
     map: HashMap<String, String>,
     order: Vec<String>,
     scanned: HashSet<String>,
@@ -260,7 +319,8 @@ impl ClassMap {
             .into_iter()
             .filter_map(|f| {
                 let f = php::normalize_path(&f);
-                let real = fs::canonicalize(&f).ok()?.to_string_lossy().into_owned();
+                // store clones hold no symlinks: skip realpath() for them
+                let real = if self.cache.is_plain(&f) { f.clone() } else { fs::canonicalize(&f).ok()?.to_string_lossy().into_owned() };
                 if self.scanned.contains(&real) {
                     return None;
                 }
@@ -273,8 +333,26 @@ impl ClassMap {
             })
             .collect();
         // parsing is the expensive part: do it on all cores, merge in order
-        let parsed: Vec<Vec<String>> =
-            files.par_iter().map(|(f, _)| fs::read(f).map(|src| classmap::find_classes(&src)).unwrap_or_default()).collect();
+        let cache = &self.cache;
+        let parsed: Vec<(Option<String>, bool, Vec<String>)> = files
+            .par_iter()
+            .map(|(f, _)| {
+                let key = cache.key(f);
+                if let Some(hit) = key.as_ref().and_then(|k| cache.entries.get(k)) {
+                    return (key, false, hit.clone());
+                }
+                (key, true, fs::read(f).map(|src| classmap::find_classes(&src)).unwrap_or_default())
+            })
+            .collect();
+        let parsed: Vec<Vec<String>> = parsed
+            .into_iter()
+            .map(|(key, is_new, classes)| {
+                if let (Some(k), true) = (key, is_new) {
+                    self.cache.fresh.push((k, classes.clone()));
+                }
+                classes
+            })
+            .collect();
         for ((file, real), mut classes) in files.into_iter().zip(parsed) {
             if let Some((ns, ty)) = psr {
                 classes = self.filter_by_namespace(project, classes, &file, ns, ty, &abs);
@@ -341,7 +419,11 @@ pub fn dump(project: &Project, pkgs: &[&Package], opts: &Options) -> Result<usiz
     let optimize = opts.optimize || opts.authoritative;
 
     // --no-dev: Composer drops packages only reachable through require-dev
+    let trace = std::env::var_os("RUSTCOMPOSER_TRACE").is_some();
+    let t0 = std::time::Instant::now();
+    let tr = |what: &str| if trace { eprintln!("  [{:>6.1} ms] {what}", t0.elapsed().as_secs_f64() * 1000.0) };
     let autoloads = parse_autoloads(project, pkgs, opts.dev);
+    tr("parsed autoload rules");
     let vendor_code = find_shortest_path_code(&target, &vendor, true, false);
     let base_code = find_shortest_path_code(&vendor, &base, true, false).replace("__DIR__", "$vendorDir");
     let header = |name: &str| {
@@ -383,9 +465,14 @@ pub fn dump(project: &Project, pkgs: &[&Package], opts: &Options) -> Result<usiz
     } else {
         Some(regex::Regex::new(&format!("({})", autoloads.exclude.join("|"))).context("bad exclude-from-classmap")?)
     };
-    let mut cm = ClassMap { map: HashMap::new(), order: vec![], scanned: HashSet::new(), ambiguous: vec![], violations: vec![] };
+    let mut cm = ClassMap { cache: ClassCache::load(project, pkgs), map: HashMap::new(), order: vec![], scanned: HashSet::new(), ambiguous: vec![], violations: vec![] };
+    tr("psr files built");
     for dir in &autoloads.classmap {
+        let t = std::time::Instant::now();
         cm.scan(project, dir, exclude.as_ref(), None);
+        if trace {
+            eprintln!("    {:>6.1} ms {dir}", t.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     if optimize {
         let mut groups: OMap<Vec<(Vec<String>, &str)>> = OMap::default();
@@ -430,8 +517,10 @@ pub fn dump(project: &Project, pkgs: &[&Package], opts: &Options) -> Result<usiz
         }
     }
     cm.map.insert("Composer\\InstalledVersions".into(), format!("{vendor}/composer/InstalledVersions.php"));
+    tr("class map scanned");
+    std::mem::take(&mut cm.cache).save();
     let mut classes: Vec<&String> = cm.map.keys().collect();
-    classes.sort_by_key(|c| classmap::to_raw_bytes(c));
+    classes.sort_by_cached_key(|c| classmap::to_raw_bytes(c));
     let mut classmap_file = header("autoload_classmap.php");
     let mut classmap_static = vec![];
     for c in &classes {
@@ -483,7 +572,9 @@ pub fn dump(project: &Project, pkgs: &[&Package], opts: &Options) -> Result<usiz
         }
     }
     let statics = Statics { psr0: psr0_static, psr4: psr4_static, classmap: classmap_static, files: files_static };
+    tr("classmap file written");
     write_if_changed(&format!("{target}/autoload_static.php"), &static_file(&suffix, &vendor, &base, &statics))?;
+    tr("static file written");
     let platform = platform_check(project, pkgs);
     match &platform {
         Some(c) => write_if_changed(&format!("{target}/platform_check.php"), c)?,

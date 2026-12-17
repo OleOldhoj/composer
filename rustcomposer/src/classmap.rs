@@ -30,6 +30,10 @@ pub fn bytes_to_string(b: &[u8]) -> String {
 }
 
 pub fn to_raw_bytes(s: &str) -> Vec<u8> {
+    // U+F780..U+F7FF encode as EF 9E xx / EF 9F xx: without such bytes, nothing to do
+    if !s.as_bytes().windows(2).any(|w| w[0] == 0xEF && (w[1] == 0x9E || w[1] == 0x9F)) {
+        return s.as_bytes().to_vec();
+    }
     let mut out = Vec::with_capacity(s.len());
     for c in s.chars() {
         let u = c as u32;
@@ -52,14 +56,15 @@ pub fn find_classes(src: &[u8]) -> Vec<String> {
     let mut classes = Vec::new();
     let mut namespace = String::new();
     let mut pos = 0;
-    while let Some(c) = DECL.captures_at(&clean, pos) {
-        let m = c.get(0).unwrap();
+    // find() runs on the fast DFA; captures only on the short match itself
+    while let Some(m) = DECL.find_at(&clean, pos) {
         // emulate PCRE's (?<![\\$:>]) lookbehind: reject and retry one byte later
         if m.start() > 0 && matches!(clean[m.start() - 1], b'\\' | b'$' | b':' | b'>') {
             pos = m.start() + 1;
             continue;
         }
         pos = m.end();
+        let c = DECL.captures(&clean[m.start()..m.end()]).unwrap();
         if c.name("ns").is_some() {
             let raw = c.name("nsname").map(|m| m.as_bytes()).unwrap_or(b"");
             let ns: Vec<u8> = raw.iter().copied().filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).collect();

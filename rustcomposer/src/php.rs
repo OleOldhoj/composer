@@ -175,6 +175,12 @@ pub fn find_shortest_path_code(from: &str, to: &str, directories: bool, static_c
 
 /// Composer `AutoloadGenerator::getPathCode`.
 pub fn path_code(base: &str, vendor: &str, path: &str) -> String {
+    // fast path: an already-normal path inside vendor/ (most class map entries)
+    if let Some(rest) = path.strip_prefix(vendor) {
+        if rest.starts_with('/') && !rest.contains("/.") && !rest.contains("//") && !rest.ends_with('/') && !rest.contains(".phar") {
+            return format!("$vendorDir . {}", export_str(rest));
+        }
+    }
     let path = if path.starts_with('/') {
         path.to_string()
     } else {
